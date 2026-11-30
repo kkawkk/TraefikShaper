@@ -112,6 +112,38 @@ Use `docker-compose.yml` from this repository, or merge its `traefikshaper` serv
 your existing compose file. Fill in `APPURL`, `GRANT_HTTP_ENDPOINT` and
 `APPRISE_NOTIFICATION_URL`.
 
+Minimal template with the required settings:
+
+```yaml
+services:
+  traefikshaper:
+    image: ghcr.io/kkawkk/traefikshaper:latest
+    container_name: traefikshaper   # must match the forwardAuth address
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    expose:
+      - 5000   # never publish with ports:
+    # networks: [proxy]   # must share a network with Traefik
+    environment:
+      - APPURL=https://DOMAIN
+      - GRANT_HTTP_ENDPOINT=/UNIQUEURL
+      - APPRISE_NOTIFICATION_URL=tgram://SECRET
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+```
+
+For optional settings (approval duration, server IP, GeoIP, reject text, …) see the
+commented examples in [`docker-compose.yml`](docker-compose.yml) and the full list under
+[Configuration](#configuration).
+
 - TraefikShaper must be on the **same Docker network as Traefik**, so that `traefikshaper:5000` resolves.
 - Use `expose:` only. **Never publish port 5000** with `ports:`.
 
