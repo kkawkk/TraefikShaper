@@ -590,7 +590,7 @@ def auth():
         with state_lock:
             if is_allowed(ip):
                 return '', 200
-    return 'Forbidden', 403
+    return '', 403
 
 
 @app.route('/healthz', methods=['GET'])
