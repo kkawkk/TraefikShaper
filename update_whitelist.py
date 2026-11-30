@@ -71,6 +71,9 @@ ALLOW_PRIVATE_APPROVALS = os.getenv('ALLOW_PRIVATE_APPROVALS', 'False').strip().
 
 APPRISE_NOTIFICATION_URL = os.getenv('APPRISE_NOTIFICATION_URL', 'unset')
 
+# Body of the 403 response for denied requests to protected routers (plain text)
+REJECT_TEXT = os.getenv('REJECT_TEXT', '')
+
 # Optional GeoIP lookup to show the visitor's country and ASN in notifications.
 # GEOIP_DOWNLOAD=True downloads the free DB-IP Lite databases into GEOIP_DIR and
 # keeps them current. GEOIP_COUNTRY_DB / GEOIP_ASN_DB point to your own .mmdb
@@ -451,6 +454,7 @@ PAGE_STYLE = """
     .highlight { background-color: #ffffcc; padding: 5px; font-weight: bold; }
     button { font-size: 1.1em; padding: 10px 20px; cursor: pointer; }
     button.danger { background-color: #c62828; color: #fff; border: none; border-radius: 4px; }
+    form button + button { margin-left: 10px; }
     .notice { background-color: #e8f5e9; color: #1b5e20; padding: 10px; border-radius: 4px; }
     .hint { font-size: 0.9em; color: #888; }
 </style>
@@ -494,6 +498,7 @@ CONFIRM_PAGE = """<!DOCTYPE html>
             <input type="hidden" name="ip" value="{{ ip }}">
             <input type="hidden" name="token" value="{{ token }}">
             <button type="submit" name="action" value="approve">Approve</button>
+            <button type="submit" name="action" value="reject" class="danger">Reject</button>
         </form>
         {% if geo and attributions %}<p class="hint">{% for a in attributions %}{{ a.prefix }}<a href="{{ a.url }}" rel="noreferrer">{{ a.text }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
     </div>
@@ -590,7 +595,7 @@ def auth():
         with state_lock:
             if is_allowed(ip):
                 return '', 200
-    return '', 403
+    return REJECT_TEXT, 403, {'Content-Type': 'text/plain; charset=utf-8'}
 
 
 @app.route('/healthz', methods=['GET'])
@@ -724,6 +729,8 @@ def approve_post():
     action = request.form.get('action', 'approve')
     if action == 'revoke':
         return revoke_ip()
+    if action == 'reject':
+        return reject_ip()
     return approve_ip()
 
 
@@ -745,6 +752,20 @@ def approve_ip():
         if lookup_approved(ip, token) is None:   # revoked/expired in the meantime
             return message_page('Approved', notice, 200)
         return render_revoke_page(ip, notice=notice), 200
+
+
+def reject_ip():
+    ip_raw, token = request.form.get('ip'), request.form.get('token')
+    with state_lock:
+        ip, entry = lookup_pending(ip_raw, token)
+        if ip is None:
+            return message_page('Link not valid', 'This link is invalid, expired or was already used.', 403)
+        del pending[ip]   # the link stops working immediately
+        geo = entry['geo']
+
+    app.logger.info(f"Rejected {describe_ip(ip, geo)}")
+    send_notification(f"⛔ Rejected access request from {describe_ip(ip, geo)}.")
+    return message_page('Request rejected', f'{ip} was not allowed. This link no longer works.', 200)
 
 
 def revoke_ip():

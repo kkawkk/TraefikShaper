@@ -12,7 +12,7 @@
 | **Traefik integration** | Writes a dynamic config file loaded by Traefik's file provider. That file can define *any* router, so whoever controls the container controls your edge routing. | Uses a [`forwardAuth`](https://doc.traefik.io/traefik/middlewares/http/forwardauth/) middleware. The container writes no Traefik config and mounts nothing. |
 | **IPv6** | Approved IPv6 addresses got `/32`, which allows a whole provider network | Exact-address matching for IPv4 and IPv6 |
 | **Approve link** | A plain GET, so chat link previews could approve requests | GET shows a confirm page; only a POST button click approves |
-| **Revoking** | Not possible | The same link shows a **Revoke access** button until the approval expires |
+| **Revoking** | Not possible | The confirm page has a **Reject** button that invalidates the link at once; after approving, the same link shows a **Revoke access** button until the approval expires |
 | **Link tampering** | Expiry could be edited in the URL; tokens never expired; non-constant-time comparison | Expiry fixed server-side; tokens are 256-bit random, single-use, expire after `PENDING_TTL`, and compared in constant time |
 | **Client IP** | Took the left-most `X-Forwarded-For` entry (client-controlled) without validation; unencoded in the approval link | Picks the IP the same way Traefik's ipStrategy does, validates it, URL-encodes links |
 | **Proxy/gateway bypass** | Docs suggested allowing private ranges, which can let every IPv6 or proxied visitor through | Knocks from non-public IPs are refused; broad private ranges are discouraged |
@@ -45,6 +45,7 @@ Visitor ──► Traefik ──forwardAuth──► TraefikShaper /auth ──�
                  └── /UNIQUEURL (knock) ──► TraefikShaper ──► Apprise ──► Admin
                                                                             │
 Admin opens approval link ──► confirm page ──► [Approve] (POST) ──► IP allowed
+                                           └──► [Reject]  (POST) ──► link invalidated
 Admin opens same link again ──► [Revoke access] (POST) ──► IP removed
 ```
 
@@ -63,7 +64,8 @@ invalidates all approval links that were already sent.
 1. The visitor opens `https://DOMAIN/UNIQUEURL` and sees a validation code (e.g. `amber-falcon`).
 2. The admin receives a message with the visitor's IP, the same code and an approval link.
 3. Opening the link shows a **confirm page**. Nothing is approved until the admin clicks
-   **Approve**, so link previews in chat apps can't approve anyone.
+   **Approve**, so link previews in chat apps can't approve anyone. Clicking **Reject**
+   instead discards the request and the link stops working immediately.
 4. After approving, the page shows a **Revoke access** button. The same link keeps working
    until the approval expires, and opening it again shows the revoke button.
 5. When the approval expires or is revoked, the admin is notified and the link stops working.
@@ -353,6 +355,7 @@ All settings are environment variables. Boolean values accept `true`, `1` or `ye
 | `GRANT_HTTP_ENDPOINT` | `/knock-knock` | Secret knock path. Use something hard to guess. |
 | `APPRISE_NOTIFICATION_URL` | *(unset)* | Apprise URL, e.g. `tgram://BOTTOKEN/CHATID`. If unset or failing, the approval link is written to the container log. |
 | `EXPIRATION_TIME` | `300` | How long an approval lasts, in seconds |
+| `REJECT_TEXT` | *(empty)* | Plain-text body of the `403` response for denied requests to protected routers |
 
 ### Allowed addresses
 
@@ -453,7 +456,7 @@ behind a multi-worker server.
 | `/auth` | any | Traefik only | forwardAuth check: `200` allowed, `403` denied |
 | `GRANT_HTTP_ENDPOINT` | GET | public | Knock: request access for the caller's IP |
 | `/approve` | GET | public | Confirm page (pending) or revoke page (approved). Never changes state. |
-| `/approve` | POST | public | `action=approve` (default) or `action=revoke`. Requires the link's token. |
+| `/approve` | POST | public | `action=approve` (default), `action=reject` or `action=revoke`. Requires the link's token. |
 | `/healthz` | GET | container | Healthcheck |
 
 ---
@@ -480,7 +483,7 @@ behind a multi-worker server.
 - **Approval links**
   - are random 256-bit tokens, compared in constant time
   - only change state on a POST button click, so link previews can't approve or revoke
-  - can approve only once and expire after `PENDING_TTL`
+  - can approve only once and expire after `PENDING_TTL`, or immediately when rejected
   - can revoke only the approval they created
   - always grant `EXPIRATION_TIME`; the expiry can't be changed through the URL
 - **Server IP lookup** requires `SERVER_IP_MIN_AGREE` independent services to agree, so a

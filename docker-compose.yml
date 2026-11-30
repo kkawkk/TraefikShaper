@@ -23,6 +23,7 @@ services:
       - GRANT_HTTP_ENDPOINT=/UNIQUEURL
       - IPSTRATEGY_DEPTH=0 # use 1 if traefik runs behind another proxy (e.g. CloudFlare); see traefik-forwardauth.yml
       - EXPIRATION_TIME=43200
+      # - REJECT_TEXT=Forbidden   # body of the 403 page for denied visitors (default: empty)
       # Removed blanket 172.16.0.0/12 (every Docker network). If something internal
       # breaks, add only its specific address, e.g. WHITELISTED_IPS=172.18.0.1/32
       # - WHITELISTED_IPS=172.16.0.0/12
