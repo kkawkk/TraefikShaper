@@ -506,6 +506,11 @@ http:
 
 - Leave out `Path(`/sso`)` unless `COOKIE_AUTO_REDIRECT=True` (use your
   `COOKIE_REDIRECT_PATH` if you changed it).
+- **Keep the inner parentheses in `` Host(`DOMAIN`) && (Path(`/approve`) || Path(`/sso`)) ``.**
+  `&&` binds tighter than `||`, so without them the rule reads as
+  `` (Host(`DOMAIN`) && Path(`/approve`)) || Path(`/sso`) `` and matches `/sso` on **every**
+  host (and the priority of `10000` makes it win), taking that path away from your apps.
+  Only the knock path is meant to match on every host.
 - Like before, don't route `/auth` or `/healthz`, and don't put the middleware on this router.
 - The shaper answers unknown paths, wrong methods and look-alikes such as `/UNIQUEURLxyz`
   with the same empty 403 / `REJECT_TEXT` as a denied app request.
