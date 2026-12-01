@@ -16,6 +16,10 @@ RUN pip install -r requirements.txt \
 
 COPY update_whitelist.py .
 
+# DATA_DIR for COOKIE_AUTH (signing key, approvals.json, revoked.json). Owned by
+# the app user so a named volume mounted here starts out writable.
+RUN mkdir -m 700 /data && chown 1000:1000 /data
+
 USER 1000:1000
 EXPOSE 5000
 

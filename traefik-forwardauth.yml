@@ -13,3 +13,17 @@ http:
         # Set true only if Traefik sits behind another proxy (e.g. Cloudflare) AND the
         # entrypoint has forwardedHeaders.trustedIPs set; then use IPSTRATEGY_DEPTH=1.
         trustForwardHeader: false
+
+    # COOKIE_AUTH=True only: stricter variants (see README "Middleware addresses").
+    # dynamic-ipwhitelist-ip:       # IP approvals only, never redirects (APIs, apps, WebDAV)
+    #   forwardAuth:
+    #     address: "http://traefikshaper:5000/auth/ip"
+    #     trustForwardHeader: false
+    # dynamic-ipwhitelist-cookie:   # approved browser only; IP approvals don't count
+    #   forwardAuth:
+    #     address: "http://traefikshaper:5000/auth/cookie"
+    #     trustForwardHeader: false
+    # dynamic-ipwhitelist-both:     # approved browser AND the IP it was approved from
+    #   forwardAuth:
+    #     address: "http://traefikshaper:5000/auth/both"
+    #     trustForwardHeader: false

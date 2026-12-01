@@ -18,6 +18,7 @@
 | **Proxy/gateway bypass** | Docs suggested allowing private ranges, which can let every IPv6 or proxied visitor through | Knocks from non-public IPs are refused; broad private ranges are discouraged |
 | **Flooding** | Per-IP limit only (with IPv6, unlimited addresses); memory grew without bound | Rate limit per IP / IPv6 /64, a global hourly notification cap, and periodic cleanup |
 | **Race conditions** | Unlocked read-modify-write of the config file could put expired IPs back | In-memory state under a lock, no file |
+| **Shared or changing IPs** | Only IP approvals, so everyone behind the same NAT/CGNAT IP gets in, and roaming clients have to knock again | Optional [cookie approvals](#cookie-approvals-optional) (`COOKIE_AUTH`): the admin can approve the visitor's browser instead of, or bound to, the IP. Cookies are signed, scoped per host and survive restarts. |
 | **Server's own IP** | Not available | Optional (`ALLOW_SERVER_IP`), with fallback IP services that must agree with each other |
 | **Runtime** | Stale Python base, Flask development server, published port 5000 in the example | `python:3.15-alpine`, pinned packages, waitress, non-root, read-only filesystem, healthcheck, internal port only |
 
@@ -28,6 +29,11 @@ Knock-to-access IP allowlisting for services behind [Traefik](https://traefik.io
 A visitor opens a secret "knock" URL. The admin gets a notification (Telegram or any
 other [Apprise](https://github.com/caronc/apprise) target) with an approval link. Once
 the admin approves, the visitor's IP may reach the protected services for a limited time.
+
+Optionally (`COOKIE_AUTH=True`), the admin can approve **the visitor's browser** instead:
+it gets a signed cookie that works from any IP, or only from the approved IP. This helps
+when many people share one IP (NAT, CGNAT, public Wi-Fi) or the visitor's IP keeps
+changing. See [Cookie approvals](#cookie-approvals-optional).
 
 Traefik asks TraefikShaper about every request to a protected router through a
 `forwardAuth` middleware. Because TraefikShaper never writes Traefik configuration, a
@@ -57,7 +63,11 @@ An IP is allowed if it is:
 3. approved and not yet expired.
 
 All state is in memory. **Restarting the container clears all approvals** and
-invalidates all approval links that were already sent.
+invalidates all approval links that were already sent. (Exception: with the optional
+[cookie approvals](#cookie-approvals-optional), approved browsers survive restarts.)
+
+Optionally, the admin can approve the visitor's **browser** (a signed cookie) instead of the
+IP. See [Cookie approvals](#cookie-approvals-optional).
 
 ### Approval flow
 
@@ -170,6 +180,9 @@ The rules are the same either way:
 - **Protected services** reference the middleware.
 - **TraefikShaper's own router** must **not** use the middleware, otherwise nobody could
   knock. It should route only the knock path and `/approve`, never `/auth`.
+- **With `COOKIE_AUTH=True`** the router also has to match the knock path on every
+  protected host. Use the rule from [Router for TraefikShaper](#router-for-traefikshaper)
+  instead of the one below.
 - **Adjust to your setup:** replace `DOMAIN` and `UNIQUEURL`, and the entrypoint name
   (`websecure`) and certificate resolver (`letsencrypt`), with what your Traefik uses.
 
@@ -311,7 +324,264 @@ docker compose pull traefikshaper && docker compose up -d traefikshaper
 docker compose build --pull traefikshaper && docker compose up -d traefikshaper
 ```
 
-Updating restarts the container, which clears all current approvals.
+Updating restarts the container, which clears all current IP approvals (browser
+approvals with `COOKIE_AUTH=True` are kept).
+
+## Cookie approvals (optional)
+
+IP allowlisting lets in everyone behind the same IP (NAT, CGNAT, office or hotel
+Wi-Fi), and roaming clients (Wi-Fi ↔ mobile, rotating IPv6 privacy addresses) have to
+knock again. With `COOKIE_AUTH=True` the admin can approve **the visitor's browser**
+instead of, or in addition to, the IP address. The knock stays the same. **The admin
+chooses the approval type** on the confirm page:
+
+| Button | Effect |
+|---|---|
+| **Approve IP** | Same as without cookie approvals: the IP is allowed for `EXPIRATION_TIME`. |
+| **Approve this browser** | The browser that knocked gets a signed cookie. It works from any IP. |
+| **Approve this browser from this IP** | The cookie only works together with the IP it was approved from. |
+| **Reject** | Same as without cookie approvals. |
+
+With `COOKIE_AUTH=False` (the default) nothing changes: no cookies, no redirects, no new
+endpoints.
+
+### Flow
+
+1. The visitor opens `https://<host>/UNIQUEURL`. Besides the validation code they get a
+   `__Host-ts_pending` cookie, and the page checks every few seconds whether the
+   request has been decided (a plain `<meta refresh>`, no JavaScript).
+2. The admin's notification and confirm page show which host the visitor knocked on.
+   The confirm page also shows whether the visitor's browser is still waiting. A browser
+   approval only reaches a browser that is still waiting or reopens the knock address
+   (not curl, native apps or a closed browser).
+3. After **Approve IP** the waiting page says so. After a browser approval the waiting
+   page swaps the pending cookie for the access cookie and continues to the app. Only the
+   browser that holds the pending cookie can collect the approval. The validation code
+   still guards against approving the wrong request.
+
+A browser approval lasts `EXPIRATION_TIME`, capped by `COOKIE_MAX_AGE`. The confirm page
+shows both durations.
+
+### Scope: `COOKIE_SCOPE`
+
+| Value | One browser approval covers |
+|---|---|
+| `host` (default) | Only the host the visitor knocked on (`app1.example.com/UNIQUEURL` → only app1). A second app needs a second knock. |
+| `all` | Every host in `COOKIE_ALLOWED_HOSTS`, through a session on the shaper domain (`APPURL`) and a silent redirect handshake per host. |
+
+Either way, only hosts listed in **`COOKIE_ALLOWED_HOSTS`** can get cookies. The list is
+a server-side check only and is never shown to visitors:
+
+- A knock on an unlisted host gets **the same knock page** (so the knock can't be used to
+  test which host names exist). The notification marks the host as not listed, and the
+  confirm page offers IP approval only.
+- A knock on the shaper domain itself (`COOKIE_SCOPE=host`) has no app behind it, so it
+  offers IP approval only.
+- Removing a host from the list makes its existing cookies stop working.
+
+#### `COOKIE_SCOPE=host`
+
+Everything happens on the host the visitor knocked on: the pending cookie, the waiting page
+(`<host>/UNIQUEURL/status`) and the final `__Host-ts` cookie. Only the admin's approval
+link uses `APPURL`. There's no shaper session, no handshake and no redirect to the shaper
+domain, so the shaper domain is never shown to visitors. Approving one app doesn't open the
+others (least privilege).
+
+#### `COOKIE_SCOPE=all`
+
+There's still **one knock and one admin approval**. The approval creates a
+`__Host-ts_session` cookie on the shaper domain. Each app then gets its own cookie through a
+silent redirect, with no knock or admin involved:
+
+```
+app1.example.com/UNIQUEURL
+  → 302 shaper.example.com/UNIQUEURL?rd=app1.example.com     (cookies live on the shaper domain)
+     ├─ no session    → normal knock; after approval → handshake → cookie for app1 → app1
+     └─ valid session → handshake right away (silent, no new notification)
+
+handshake: shaper.example.com/UNIQUEURL/sso?rd=https://app1.example.com/foo
+  → 302 app1.example.com/UNIQUEURL/cb?code=<one-time code, 30 s>&rd=/foo
+  → 302 /foo + Set-Cookie: __Host-ts=... (host-only cookie for app1)
+```
+
+- The handshake happens **once per host per approval**, and again only if that host's
+  cookie is lost. While the shaper session is valid, a lost cookie comes back silently by
+  opening `<host>/UNIQUEURL` again.
+- **The shaper never lists hosts.** The visitor enters through the host they want, so they
+  never learn a host name they didn't already know. Want app2? Open
+  `app2.example.com/UNIQUEURL`.
+- `rd` is checked against `COOKIE_ALLOWED_HOSTS` (no open redirect). An unlisted `rd` from a
+  visitor with a session gets the neutral 403.
+- Each host cookie carries the approval's ID, so revoking the approval kills the cookies on
+  all hosts. A cookie copied from one app doesn't work on another.
+- The app router's `forwardAuth` can't remove a single cookie from the request, so each
+  protected app receives its own `__Host-ts` cookie and could replay it. Per-host cookies
+  keep that to the one app.
+- The app knock (`app1.example.com/UNIQUEURL`) redirects to the shaper domain, which shows
+  the shaper domain to anyone who knows the knock secret.
+
+Hiding host names only matters with a wildcard certificate. Otherwise every host name is
+already in the public Certificate Transparency logs.
+
+#### Auto-redirect (`COOKIE_SCOPE=all`, opt-in)
+
+By default a denied request gets the same empty 403 / `REJECT_TEXT` as before, so nothing
+points to the shaper. Visitors get a host's cookie by opening `<host>/UNIQUEURL`. After
+that, bookmarks work until the approval expires.
+
+With `COOKIE_AUTO_REDIRECT=True`, denied browser requests (`GET`/`HEAD` with
+`Accept: text/html`) to the `/auth`, `/auth/cookie` and `/auth/both` middlewares are
+redirected to `https://SHAPERDOMAIN/sso?rd=<the original URL>`. A visitor with a valid
+session comes straight back with a cookie. Everyone else gets the neutral 403 there.
+
+- This **reveals the shaper host** to every denied browser, so it uses the separate,
+  non-secret `COOKIE_REDIRECT_PATH` (default `/sso`), never the knock path.
+- `/auth/ip` never redirects, and non-browser requests always get a plain 403.
+- If a browser refuses to store the cookie, it ends up in a redirect loop that the browser
+  breaks after a few rounds.
+
+### Middleware addresses
+
+With `COOKIE_AUTH=True`, protected routers can pick how strict they are:
+
+| Address | Accepts | Use for |
+|---|---|---|
+| `/auth` | Whatever the admin approved: IP, browser, or browser + IP | Default |
+| `/auth/ip` | IP approvals only. Never redirects. | Non-browser clients: APIs, native apps, WebDAV, media players |
+| `/auth/cookie` | A valid cookie only. IP approvals don't count. | Sensitive apps, so a choice at approval time can't weaken them |
+| `/auth/both` | A valid cookie **and** the IP it was approved from | Most sensitive apps |
+
+Every cookie records the IP it was approved from, so `/auth/both` works with any browser
+approval. The "browser from this IP" button decides whether `/auth` and `/auth/cookie`
+check that IP too.
+
+`/auth/ip` and `/auth` also accept `WHITELISTED_IPS`, the private ranges and the server IP.
+**`/auth/cookie` and `/auth/both` don't**: only an approved browser gets through, including
+from the LAN and from the server itself.
+
+Define one middleware per address you use (labels or file provider), e.g. with labels:
+
+```yaml
+- traefik.http.middlewares.dynamic-ipwhitelist.forwardauth.address=http://traefikshaper:5000/auth
+- traefik.http.middlewares.dynamic-ipwhitelist-ip.forwardauth.address=http://traefikshaper:5000/auth/ip
+- traefik.http.middlewares.dynamic-ipwhitelist-cookie.forwardauth.address=http://traefikshaper:5000/auth/cookie
+- traefik.http.middlewares.dynamic-ipwhitelist-both.forwardauth.address=http://traefikshaper:5000/auth/both
+```
+
+`traefik-forwardauth.yml` contains commented file-provider versions.
+
+### Router for TraefikShaper
+
+All new visitor-facing endpoints live **under the secret knock path**:
+
+| Endpoint | Path | Scope |
+|---|---|---|
+| Knock | `/UNIQUEURL` | both |
+| Waiting page | `/UNIQUEURL/status` | both |
+| Handshake start | `/UNIQUEURL/sso` | `all` |
+| Handshake callback | `/UNIQUEURL/cb` | `all` |
+| Auto-redirect target | `COOKIE_REDIRECT_PATH` (on the shaper host) | `all` + `COOKIE_AUTO_REDIRECT` |
+
+With cookie approvals, the TraefikShaper router must route the knock path **on every
+protected host**, with a priority above the app routers:
+
+```yaml
+# file provider
+http:
+  routers:
+    traefikshaper:
+      rule: "Path(`/UNIQUEURL`) || PathPrefix(`/UNIQUEURL/`) || (Host(`DOMAIN`) && (Path(`/approve`) || Path(`/sso`)))"
+      priority: 10000
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: traefikshaper
+```
+
+```yaml
+# Docker labels
+- traefik.http.routers.traefikshaper.rule=Path(`/UNIQUEURL`) || PathPrefix(`/UNIQUEURL/`) || (Host(`DOMAIN`) && (Path(`/approve`) || Path(`/sso`)))
+- traefik.http.routers.traefikshaper.priority=10000
+```
+
+- Leave out `Path(`/sso`)` unless `COOKIE_AUTO_REDIRECT=True` (use your
+  `COOKIE_REDIRECT_PATH` if you changed it).
+- Like before, don't route `/auth` or `/healthz`, and don't put the middleware on this router.
+- The shaper answers unknown paths, wrong methods and look-alikes such as `/UNIQUEURLxyz`
+  with the same empty 403 / `REJECT_TEXT` as a denied app request.
+- A request with **any** `Host` header reaches the shaper through this rule. That's why the
+  knock host is checked against `COOKIE_ALLOWED_HOSTS`.
+
+**`COOKIE_SCOPE=all` with the shaper router on the shaper host only** (e.g. the old rule
+`Host(`DOMAIN`) && ...`, plus `PathPrefix(`/UNIQUEURL/`)` on that host): the handshake still
+works. The callback `app.example.com/UNIQUEURL/cb` then goes through the app's
+`forwardAuth`, and `/auth` sees it in `X-Forwarded-Uri` and answers the same
+`302 + Set-Cookie`. But visitors can't knock through an app host. They have to open
+`https://DOMAIN/UNIQUEURL?rd=app.example.com` themselves, or rely on the auto-redirect.
+`COOKIE_SCOPE=host` always needs the rule above.
+
+### Data volume and the signing key
+
+Cookies are signed (HMAC-SHA256), not stored, so **browser approvals survive restarts**.
+They need a small volume writable by UID 1000 at `DATA_DIR` (default `/data`; the image
+creates it with the right owner, so a named volume works as is):
+
+```yaml
+    volumes:
+      - traefikshaper-data:/data
+
+volumes:
+  traefikshaper-data:
+```
+
+It holds:
+
+| File | Content |
+|---|---|
+| `cookie.key` | Signing key(s). Generated on first start (mode `0600`). TraefikShaper refuses to start if it's readable by group or other users. |
+| `revoked.json` | IDs of revoked browser approvals, until they would have expired. Written on every revoke, loaded at startup. TraefikShaper refuses to start if this file exists but can't be read, since that would bring revoked cookies back. |
+| `approvals.json` | Active browser approvals, so the approval link can still revoke them after a restart |
+
+Files are written to a temporary file and renamed over the old one.
+
+**Key file format:** one key per line, at least 32 characters each; lines starting with `#`
+are ignored. The **first** key signs new cookies, the others are only accepted. To use a
+Docker secret instead, point `COOKIE_SECRET_FILE` at it (e.g. `/run/secrets/cookie_key`)
+and make sure the file has mode `0400` or `0600` and is owned by UID 1000.
+
+**Rotating the key:** put a new key on the first line and keep the old one below it. Once
+the last cookie signed by the old key has expired (`COOKIE_MAX_AGE`), remove it. Restart
+after each change.
+
+**Kill switch:** replace the key (or delete `cookie.key` so a new one is generated) and
+restart. Every browser approval is invalid at once.
+
+### What survives a restart
+
+| | Survives a restart |
+|---|---|
+| Browser approvals (cookies) and their revocations | **yes** |
+| IP approvals | no |
+| Pending requests, approval links that weren't used yet, handshake codes | no |
+
+### Security notes for cookie approvals
+
+- **The signing key is the new secret.** Anyone who gets `cookie.key` (a backup, a copied
+  volume) can forge a browser approval for any listed host until the key is replaced.
+  Protect the volume and its backups like a password.
+- A compromised container could already allow anyone in through the IP allowlist, so
+  holding the key in the container adds nothing new there.
+- Cookies are `__Host-` cookies: `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, host-only (no
+  `Domain`). They need HTTPS (browsers make an exception for `localhost`). Each cookie is
+  bound to one host, and its expiry is signed, so the browser can't extend it.
+  `COOKIE_MAX_AGE` is also enforced on existing cookies when you lower it.
+- A cookie approval proves "this browser was approved", not who is using it. Anyone who
+  copies the cookie from the browser can use it until it expires or is revoked. Use
+  "browser from this IP" or `/auth/both` where that matters.
+- The shaper keeps a parent-domain cookie (`Domain=.example.com`) out on purpose: it would
+  go to every subdomain, any of which could read and replay it.
+- Revoke works for every approval type. The approval link's revoke page removes the IP or
+  invalidates the browser approval, depending on what was approved.
 
 ---
 
@@ -469,6 +739,25 @@ the page shows MaxMind's required notice instead. This repository doesn't contai
 redistribute any database. If you pass the data on in another form (e.g. share the downloaded
 files or publish lookup results), the attribution requirement applies to you as well.
 
+### Cookie approval settings
+
+See [Cookie approvals](#cookie-approvals-optional) for how these fit together.
+
+| Variable | Default | Description |
+|---|---|---|
+| `COOKIE_AUTH` | `False` | Enable browser approvals and the `/auth/ip`, `/auth/cookie`, `/auth/both` addresses. `False` keeps the behaviour without cookies exactly as before. |
+| `COOKIE_SCOPE` | `host` | `host`: a browser approval covers only the host knocked on. `all`: every allowed host, through a session on the shaper domain. |
+| `COOKIE_ALLOWED_HOSTS` | *(none)* | Comma-separated host names that can get cookies (valid knock hosts, allowed `rd` targets). Exact names, no wildcards, no ports. Never shown to visitors. If empty, only IP approvals are offered. |
+| `COOKIE_MAX_AGE` | `86400` | Hard cap in seconds on a browser approval. It lasts `EXPIRATION_TIME`, but never longer than this. |
+| `COOKIE_AUTO_REDIRECT` | `False` | `COOKIE_SCOPE=all` only: redirect denied browser requests to the SSO path. Reveals the shaper host. |
+| `COOKIE_REDIRECT_PATH` | `/sso` | Non-secret path on the shaper host used only by the auto-redirect. Must not be the knock path. |
+| `DATA_DIR` | `/data` | Holds the signing key, `approvals.json` and `revoked.json`. Must be a volume writable by UID 1000. |
+| `COOKIE_SECRET_FILE` | `DATA_DIR/cookie.key` | Signing key file, generated if missing. Can point to a Docker secret. |
+| `DEFAULT_APPROVAL_MODE` | *(none)* | Highlights a button on the confirm page: `ip`, `cookie` or `both` |
+
+All hosts are assumed to use the same scheme as `APPURL` (normally `https`) and the default
+port.
+
 ### Server
 
 | Variable | Default | Description |
@@ -476,8 +765,8 @@ files or publish lookup results), the attribution requirement applies to you as 
 | `PORT` | `5000` | Listening port inside the container |
 | `SERVER_THREADS` | `8` | waitress worker threads |
 
-The app must run as a **single process** because all state is in memory. Don't put it
-behind a multi-worker server.
+The app must run as a **single process** because pending requests and IP approvals are in
+memory. Don't put it behind a multi-worker server.
 
 ---
 
@@ -485,10 +774,14 @@ behind a multi-worker server.
 
 | Path | Method | Reachable from | Purpose |
 |---|---|---|---|
-| `/auth` | any | Traefik only | forwardAuth check: `200` allowed, `403` denied |
-| `GRANT_HTTP_ENDPOINT` | GET | public | Knock: request access for the caller's IP |
+| `/auth` | any | Traefik only | forwardAuth check: `200` allowed, `403` denied (with `COOKIE_AUTH`: also `302` for the handshake callback and the auto-redirect) |
+| `/auth/ip`, `/auth/cookie`, `/auth/both` | any | Traefik only | `COOKIE_AUTH` only: stricter forwardAuth checks, see [Middleware addresses](#middleware-addresses) |
+| `GRANT_HTTP_ENDPOINT` | GET | public | Knock: request access for the caller's IP (and, with `COOKIE_AUTH`, browser) |
+| `GRANT_HTTP_ENDPOINT/status` | GET | public | `COOKIE_AUTH` only: waiting page; hands out the cookie once approved |
+| `GRANT_HTTP_ENDPOINT/sso`, `GRANT_HTTP_ENDPOINT/cb` | GET | public | `COOKIE_SCOPE=all` only: per-host handshake |
+| `COOKIE_REDIRECT_PATH` | GET | public | `COOKIE_AUTO_REDIRECT` only: handshake start for redirected browsers |
 | `/approve` | GET | public | Confirm page (pending) or revoke page (approved). Never changes state. |
-| `/approve` | POST | public | `action=approve` (default), `action=reject` or `action=revoke`. Requires the link's token. |
+| `/approve` | POST | public | `action=approve` (default, IP), `action=approve_cookie`, `action=approve_both` (`COOKIE_AUTH` only), `action=reject` or `action=revoke`. Requires the link's token. |
 | `/healthz` | GET | container | Healthcheck |
 
 ---
@@ -524,6 +817,8 @@ behind a multi-worker server.
 - **Flood limits.** Rate limiting is per IP (IPv6: per /64), plus a global notification cap.
   A flood can use up the cap and block legitimate knocks for up to an hour. Already-allowed
   IPs are not affected.
+- **Cookie approvals** (optional) add a signing key on a volume as a new secret. See
+  [Security notes for cookie approvals](#security-notes-for-cookie-approvals).
 - **Response headers.** `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `noindex`
   and anti-framing headers keep tokens out of referrers and caches.
 
@@ -559,4 +854,22 @@ The approval link is written to the container log (`docker logs traefikshaper`).
 `APPRISE_NOTIFICATION_URL`.
 
 **Approvals disappeared**
-The container restarted. State is in memory only, so knock again.
+The container restarted. IP approvals are in memory only, so knock again. (Browser
+approvals survive restarts if `DATA_DIR` is a volume.)
+
+**Startup fails with `Cannot create cookie signing key /data/cookie.key`**
+`COOKIE_AUTH=True` needs a volume writable by UID 1000 at `DATA_DIR`. See
+[Data volume and the signing key](#data-volume-and-the-signing-key).
+
+**Startup fails with `... is accessible by group/other users`**
+Run `chmod 600` on the key file (for a Docker secret: mode `0400`/`0600`, owned by UID 1000).
+
+**The confirm page shows only "Approve IP"**
+The host the visitor knocked on isn't in `COOKIE_ALLOWED_HOSTS`, or (`COOKIE_SCOPE=host`)
+they knocked on the shaper domain itself. The page says which.
+
+**After a browser approval, the visitor still gets 403**
+Check that the browser was still on the waiting page (the confirm page shows it), that the
+site uses HTTPS (`__Host-` cookies need it), and that the TraefikShaper router matches the
+knock path on the app's host (see [Router for TraefikShaper](#router-for-traefikshaper)).
+With `/auth/both` or "browser from this IP", the visitor's IP must not have changed.
