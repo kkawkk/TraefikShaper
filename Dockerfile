@@ -1,24 +1,40 @@
-# Pinned by digest so Dependabot opens a PR whenever the base image is rebuilt
-# (e.g. Alpine security fixes); merging it updates :edge, the next release ships it.
-FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+# Chainguard's free Python images: only :latest / :latest-dev are public, so both
+# stages are pinned by digest. Dependabot opens a PR whenever Chainguard rebuilds
+# them (security fixes, and new Python minor versions); merging it updates :edge,
+# the next release ships it.
+
+# Build stage: has a shell and pip. Packages go into a venv that is copied over.
+FROM cgr.dev/chainguard/python:latest-dev@sha256:db6cb493d69285a0f262ada9c15f64374b82ccd9506752384dd5a74c8b704abe AS build
+
+USER root
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+COPY requirements.txt /tmp/requirements.txt
+RUN python -m venv /app/venv \
+    && /app/venv/bin/pip install -r /tmp/requirements.txt \
+    && /app/venv/bin/pip uninstall -y pip \
+    && mkdir -p /rootfs/data \
+    && chown 1000:1000 /rootfs/data \
+    && chmod 700 /rootfs/data
+
+# Runtime stage: no shell, no package manager, only Python.
+FROM cgr.dev/chainguard/python:latest@sha256:7eb1dd3d8c89dddc1d6076cd6e200ee8b25dcbc2e4090ba02845f70f0bb39c5a
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    HOME=/tmp
+    HOME=/tmp \
+    PATH=/app/venv/bin:$PATH
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install -r requirements.txt \
-    && pip uninstall -y pip setuptools wheel || true
-
+COPY --from=build /app/venv /app/venv
 COPY update_whitelist.py .
 
 # DATA_DIR for COOKIE_AUTH (signing key, approvals.json, revoked.json). Owned by
-# the app user so a named volume mounted here starts out writable.
-RUN mkdir -m 700 /data && chown 1000:1000 /data
+# the app user so a named volume mounted here starts out writable. Copying the
+# parent keeps the owner and mode set in the build stage.
+COPY --from=build /rootfs/ /
 
 USER 1000:1000
 EXPOSE 5000
@@ -26,4 +42,5 @@ EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3).status == 200 else 1)"]
 
-CMD ["python", "update_whitelist.py"]
+# The base image's entrypoint is python itself; replace it with the app.
+ENTRYPOINT ["python", "update_whitelist.py"]

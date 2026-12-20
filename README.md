@@ -20,7 +20,7 @@
 | **Race conditions** | Unlocked read-modify-write of the config file could put expired IPs back | In-memory state under a lock, no file |
 | **Shared or changing IPs** | Only IP approvals, so everyone behind the same NAT/CGNAT IP gets in, and roaming clients have to knock again | Optional [cookie approvals](#cookie-approvals-optional) (`COOKIE_AUTH`): the admin can approve the visitor's browser instead of, or bound to, the IP. Cookies are signed, scoped per host and survive restarts. |
 | **Server's own IP** | Not available | Optional (`ALLOW_SERVER_IP`), with fallback IP services that must agree with each other |
-| **Runtime** | Stale Python base, Flask development server, published port 5000 in the example | `python:3.15-alpine`, pinned packages, waitress, non-root, read-only filesystem, healthcheck, internal port only |
+| **Runtime** | Stale Python base, Flask development server, published port 5000 in the example | Shell-less Chainguard Python 3.15 image, pinned packages, waitress, non-root, read-only filesystem, healthcheck, internal port only |
 
 ---
 
@@ -87,7 +87,7 @@ IP. See [Cookie approvals](#cookie-approvals-optional).
 | File | Purpose |
 |---|---|
 | `update_whitelist.py` | The application (Flask, served by waitress) |
-| `Dockerfile`, `requirements.txt`, `.dockerignore` | Builds the image (`python:3.15-alpine` pinned by digest, pinned packages, non-root) |
+| `Dockerfile`, `requirements.txt`, `.dockerignore` | Builds the image (shell-less `cgr.dev/chainguard/python` pinned by digest, pinned packages, non-root) |
 | `docker-compose.yml` | Compose service definition, standalone or to merge into your stack |
 | `traefik-forwardauth.yml` | Traefik dynamic config defining the `dynamic-ipwhitelist` middleware (file provider setup only; with Docker labels it isn't needed) |
 | `.github/workflows/docker-publish.yml` | Builds the image, publishes it to GitHub Container Registry and creates GitHub Releases |
@@ -609,7 +609,7 @@ gets `1.0.5` and `1.0` but leaves `latest` and `1` on 1.1.0. Pre-release tags
 **Update flow.** Nothing changes in a published release by itself:
 
 1. Dependabot opens PRs for pip packages, GitHub Actions and the Python base image (pinned
-   by digest, so every rebuilt base image with Alpine security fixes becomes a PR).
+   by digest, so every Chainguard rebuild with security fixes becomes a PR).
    CI builds each PR.
 2. Merging publishes `edge`. Test it.
 3. Tag a release. This publishes `latest` and creates the GitHub Release.
