@@ -4,7 +4,7 @@
 # the next release ships it.
 
 # Build stage: has a shell and pip. Packages go into a venv that is copied over.
-FROM cgr.dev/chainguard/python:latest-dev@sha256:ad5a42224ff6c572d6c7370aa902976604b1feb3572899c41d3ded774a497b21 AS build
+FROM cgr.dev/chainguard/python:latest-dev@sha256:ddadf277d6c6b976870f996a390e1fc912e3a7f685d83a75182f42a739027f89 AS build
 
 USER root
 ENV PIP_NO_CACHE_DIR=1 \
@@ -19,7 +19,7 @@ RUN python -m venv /app/venv \
     && chmod 700 /rootfs/data
 
 # Runtime stage: no shell, no package manager, only Python.
-FROM cgr.dev/chainguard/python:latest@sha256:7a4e243d92ce8af16120ca813b7ce38df49cc2c1c1e90d7a605b32a7c12f9146
+FROM cgr.dev/chainguard/python:latest@sha256:07df561794ce9b796f55ec89c29de77550fdf758c666790822d8dd7485aa70f3
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
